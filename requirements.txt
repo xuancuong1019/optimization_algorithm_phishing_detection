@@ -1,13 +1,28 @@
-# --- Core data ---
+# ==========================================
+# Core Data Processing
+# ==========================================
 numpy>=1.24
 pandas>=2.0
 scipy>=1.10
 
-# --- Visualization (seaborn>=0.13: boxplot dùng hue + legend=False) ---
+# ==========================================
+# Data Visualization
+# ==========================================
 matplotlib>=3.7
 seaborn>=0.13
 
-# --- Notebook (dùng %load_ext autoreload, display) ---
+# ==========================================
+# Machine Learning
+# ==========================================
+scikit-learn>=1.3
+threadpoolctl>=3.1
+
+# ==========================================
+# Jupyter Notebook
+# ==========================================
 notebook>=7.0
 ipykernel>=6.0
 ipython>=8.0
+
+# (Optional) chỉ cần khi dùng LightGBM ở bước đánh giá cuối (extra_final_models)
+lightgbm>=4.0
