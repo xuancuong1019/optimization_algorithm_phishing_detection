@@ -1,72 +1,35 @@
 """
-preprocess.py - Tiền xử lý: kiểm tra đầu vào, làm sạch riêng từng dataset, chia train/test, impute và scale.
+preprocess.py - Tiền xử lý RIÊNG TỪNG DATASET
 
-Hai giai đoạn:
+Mỗi dataset có 1 hàm  prepare_xxx(df, spec) -> dict, nhận bảng gốc (DataFrame đọc từ CSV) và spec của dataset
+(CONFIG["dataset_specs"][tên]), rồi trả về dict gồm:
 
-  A. load_base(name, cfg)  - MỘT lần cho mỗi dataset, không phụ thuộc seed
-       1. đọc CSV; kiểm tra nhãn đúng 2 giá trị và mã hóa thành 0/1 (positive_label -> 1)
-       2. loại cột target và các cột trong spec["drop_cols"] (vd 'url'); kiểm tra số feature còn lại == spec["n_features"]
-       3. kiểm tra các cột còn lại phải là số: cột không phải số làm BÁO LỖI, không bị âm thầm bỏ
-       4. hàm làm sạch riêng của dataset (CLEANERS) - NƠI THÀNH VIÊN PHỤ TRÁCH DỮ LIỆU BỔ SUNG XỬ LÝ
-       5. bỏ cột hằng số (tùy chọn drop_constant_features)
-       -> trả về base gồm bảng feature sạch, nhãn và báo cáo (số feature ban đầu, số bị loại, danh sách bị loại)
+    "X_df"       : DataFrame chỉ gồm các cột feature (đã loại cột nhãn, cột định danh như 'url', và mọi cột/dòng
+                   dataset muốn bỏ). Phải toàn là số; NaN được phép (sẽ được impute bởi imputers bên dưới).
+    "y"          : nhãn 0/1 (np.ndarray) cùng số dòng với X_df (1 = lớp dương, thường là phishing).
+    "imputers"   : {tên cột: cách impute}  - mean | median | most_frequent | zero | None (không impute)
+    "scalers"    : {tên cột: cách scale}   - standard | minmax | robust | None (không scale)
+    "label_map"  : (tùy chọn) {"1": giá trị nhãn gốc ứng với 1, "0": giá trị nhãn gốc ứng với 0} để ghi báo cáo
 
-  B. make_split(base, cfg, seed) - mỗi seed một lần
-       1. chia train/test (stratified, theo seed)
-       2. impute và scale: FIT TRÊN TRAIN, sau đó chỉ TRANSFORM test bằng tham số của train (không fit trên test)
-       -> trả về X_train, y_train, X_test, y_test đã xử lý (dùng cho bước đánh giá cuối),
-          kèm X_train_raw (CHƯA impute/scale) để pipeline fit lại preprocessing cho từng fold CV
+Cột nào không có trong "imputers"/"scalers" thì pipeline dùng giá trị mặc định trong CONFIG (impute_strategy, scale).
 
-  C. fit_transform_pair(X_fit, X_other, cfg) - cùng một định nghĩa impute + scale cho mọi nơi dùng
-       Fit CHỈ trên X_fit rồi áp cho cả X_fit và X_other. make_split dùng cho (train, test); pipeline.split_data dùng
-       cho (phần train của fold, phần validation của fold) để fold validation không ảnh hưởng tham số impute/scale
-       (tránh rò rỉ trong CV). Tính một lần cho mỗi fold rồi cache, không tính lại ở mỗi lần đánh giá fitness.
-       Impute và scale đều theo từng cột độc lập, nên chọn cột (mask) SAU khi transform cho kết quả y hệt
-       việc transform riêng các cột được chọn.
+Quy ước: hàm này chạy TRƯỚC khi chia train/test, nên chỉ được làm các việc KHÔNG học gì từ dữ liệu và không dùng nhãn
+để quyết định: bỏ dòng trùng (nhớ bỏ cả phần tử tương ứng của y), bỏ cột, đổi giá trị đặc biệt (vd -1, số âm) thành NaN,
+biến đổi từng giá trị (log1p, clip). Những gì cần HỌC từ dữ liệu (giá trị impute, tham số scaler) KHÔNG làm ở đây:
+chỉ khai báo bằng "imputers"/"scalers", pipeline sẽ fit trên train (và trên train của từng fold CV, để tránh rò rỉ)
+rồi áp cho phần còn lại. Impute và scale theo TỪNG CỘT độc lập (để chọn cột theo mask sau khi transform cho kết quả
+giống transform riêng các cột được chọn).
 
-Mọi thuật toán trong cùng (dataset, seed) nhận đúng cùng ma trận này (pipeline.py dùng chung một đối tượng dữ liệu).
+Cột/dòng dataset bỏ ở đây sẽ được pipeline tự phát hiện (so với file gốc) và ghi vào báo cáo.
 
-Hàm làm sạch riêng (CLEANERS) chạy TRƯỚC khi chia nên chỉ được làm các việc không học gì từ dữ liệu và không dùng nhãn
-để quyết định: bỏ dòng trùng, bỏ cột, đổi giá trị đặc biệt (vd -1, số âm) thành NaN, biến đổi từng giá trị (log1p, clip).
-Những gì cần học từ dữ liệu (giá trị impute, scaler) KHÔNG đặt ở đây vì đã có bước B fit trên train.
-Việc loại feature phải giống nhau ở mọi seed (để so sánh tập feature giữa các seed), nên không loại feature ở bước B.
-
-Thêm bộ dữ liệu mới: thêm mục vào CONFIG["dataset_specs"], (nếu cần) viết hàm làm sạch và đăng ký vào CLEANERS.
+Thêm bộ dữ liệu mới: thêm mục vào CONFIG["dataset_specs"], viết hàm prepare_xxx ở đây, đăng ký vào PREPROCESSORS.
 """
-import json
-
-import numpy as np
-import pandas as pd
-from sklearn.impute import SimpleImputer
-from sklearn.model_selection import train_test_split
-from sklearn.pipeline import Pipeline
-from sklearn.preprocessing import StandardScaler
-
-
 # ----------------------------------------------------------------------------
-# Hàm làm sạch riêng cho từng dataset (khung)
-# ----------------------------------------------------------------------------
-def clean_passthrough(X_df, y, spec):
-    """Chưa xử lý gì riêng. Nhận bảng feature (toàn số) và nhãn 0/1, trả về (X_df, y) sau khi làm sạch.
-
-    
-    Cột bị bỏ và dòng bị bỏ ở đây sẽ tự được ghi vào báo cáo.
-    """
-    return X_df, y
-
-
-# Đăng ký: tên dataset -> hàm làm sạch riêng
-CLEANERS = {
-    "hannousse": clean_passthrough,   # TODO: bổ sung xử lý riêng khi nhóm chốt
-    "vrbancic": clean_passthrough,    # TODO: bổ sung xử lý riêng khi nhóm chốt (vd giá trị -1 = thành phần URL không tồn tại)
-}
-
-
-# ----------------------------------------------------------------------------
-# Giai đoạn A: kiểm tra và làm sạch (không phụ thuộc seed)
+# Hàm tiện ích dùng chung cho các hàm prepare_xxx
 # ----------------------------------------------------------------------------
 def encode_label(series, spec):
-    """Nhãn phải có đúng 2 giá trị (không thiếu); positive_label -> 1, giá trị còn lại -> 0."""
+    """Nhãn phải có đúng 2 giá trị (không thiếu); positive_label -> 1, giá trị còn lại -> 0.
+    Trả về (y, label_map)."""
     target = spec["target_col"]
     if series.isna().any():
         raise ValueError(f"Cột nhãn '{target}' có {int(series.isna().sum())} giá trị thiếu")
@@ -75,147 +38,136 @@ def encode_label(series, spec):
         raise ValueError(f"Cột nhãn '{target}' phải có đúng 2 giá trị, hiện có {len(values)}: {values[:10]}")
     if spec["positive_label"] not in values:
         raise ValueError(f"positive_label={spec['positive_label']!r} không nằm trong các giá trị nhãn {values}")
-    return (series == spec["positive_label"]).astype(int).to_numpy()
+    y = (series == spec["positive_label"]).astype(int).to_numpy()
+    label_map = {"1": spec["positive_label"], "0": [v for v in values if v != spec["positive_label"]][0]}
+    return y, label_map
 
 
-def check_numeric(X_df, context):
-    """Mọi cột feature phải là số. Cột không phải số làm báo lỗi (kèm ví dụ giá trị) thay vì bị âm thầm bỏ."""
-    bad = [c for c in X_df.columns if not (pd.api.types.is_numeric_dtype(X_df[c]) or pd.api.types.is_bool_dtype(X_df[c]))]
-    if bad:
-        detail = "; ".join(f"'{c}' (vd {X_df[c].dropna().unique()[:3].tolist()})" for c in bad[:10])
-        raise ValueError(
-            f"{context}: {len(bad)} cột feature không phải số: {detail}.\n"
-            f"Cột định danh (URL, id...) -> thêm vào spec['drop_cols']. Cột số bị đọc thành chuỗi "
-            f"(vd có ký tự lạ) -> sửa trong hàm làm sạch của dataset.")
+def uniform(columns, value):
+    """{cột: value} cho mọi cột. Dùng để khai báo cùng một cách impute/scale cho cả bảng."""
+    return {c: value for c in columns}
 
 
-def load_base(name, cfg):
-    """Giai đoạn A. Trả về base = {'name', 'X_df', 'y', 'feature_names', 'report'}."""
-    spec = cfg["dataset_specs"][name]
-    path = spec["raw_path"]
-    if not path.exists():
-        raise FileNotFoundError(
-            f"Không tìm thấy dữ liệu gốc của '{name}': {path}\n"
-            f"Hãy đặt file CSV vào đúng đường dẫn trên (xem README), hoặc chạy bộ còn lại bằng "
-            f"--datasets <tên> / overrides={{'datasets': [...]}}.")
-    df = pd.read_csv(path)
-    n_raw_rows, n_raw_cols = df.shape
+# ----------------------------------------------------------------------------
+# Hannousse & Yahiouche (2021): cột 'url' (chuỗi định danh), nhãn chữ 'phishing'/'legitimate'
+# ----------------------------------------------------------------------------
+def prepare_hannousse(df, spec):
+    import numpy as np  # chỉ dùng numpy/pandas; nếu đầu file đã import thì có thể bỏ dòng này
 
-    # 1. Nhãn
+    df = df.copy()
     target = spec["target_col"]
-    if target not in df.columns:
-        raise KeyError(f"Dataset '{name}': không có cột nhãn '{target}'. Các cột: {list(df.columns)[:10]}...")
-    y = encode_label(df[target], spec)
 
-    # 2. Loại target và các cột không phải feature (vd 'url'); kiểm tra số feature
-    drop_cols = list(spec.get("drop_cols", []))
-    missing = [c for c in drop_cols if c not in df.columns]
-    if missing:
-        raise KeyError(f"Dataset '{name}': spec['drop_cols'] có cột không tồn tại trong file: {missing}")
-    X_df = df.drop(columns=[target] + drop_cols)
-    n_initial = X_df.shape[1]
-    expected = spec.get("n_features")
-    if expected is not None and n_initial != expected:
-        raise ValueError(f"Dataset '{name}': sau khi loại target và {drop_cols} còn {n_initial} cột feature, "
-                         f"kỳ vọng {expected}. Kiểm tra file dữ liệu hoặc spec['n_features'] / spec['drop_cols'].")
+    # ---------- Hằng số khai báo ----------
+    CONST_COLS = ["nb_or", "ratio_nullHyperlinks", "ratio_intRedirection",
+                  "ratio_intErrors", "submit_email", "sfh"]
+    RATIO_100 = ["links_in_tags", "ratio_intMedia", "ratio_extMedia", "safe_anchor"]
+    RATIO_01 = ["ratio_digits_url", "ratio_digits_host", "ratio_intHyperlinks",
+                "ratio_extHyperlinks", "ratio_extErrors", "ratio_extRedirection"]
+    LOG1P_COLS = [
+        "domain_registration_length", "web_traffic",
+        "char_repeat", "avg_word_path", "longest_word_path", "length_url", "nb_hyperlinks",
+        "length_words_raw", "length_hostname", "shortest_word_path", "shortest_words_raw",
+        "nb_slash", "shortest_word_host", "avg_word_host", "longest_word_host", "nb_redirection",
+        "nb_extCSS", "longest_words_raw", "avg_words_raw", "nb_hyphens", "nb_dots",
+        "nb_percent", "nb_dollar", "nb_comma", "nb_space", "nb_semicolumn", "nb_colon",
+        "http_in_path", "nb_at", "nb_and", "nb_underscore", "nb_eq", "nb_com",
+        "phish_hints", "nb_qm",
+    ]
+    BINARY_COLS = [
+        "ip", "https_token", "punycode", "port", "tld_in_path", "tld_in_subdomain",
+        "abnormal_subdomain", "prefix_suffix", "random_domain", "shortening_service",
+        "path_extension", "domain_in_brand", "brand_in_subdomain", "brand_in_path",
+        "suspecious_tld", "nb_tilde", "nb_star", "nb_dslash", "nb_external_redirection",
+        "external_favicon", "login_form", "iframe", "popup_window", "onmouseover",
+        "right_clic", "empty_title", "domain_in_title", "domain_with_copyright",
+        "whois_registered_domain", "dns_record", "google_index",
+    ]
+    SCALE_STANDARD = [
+        "domain_age", "char_repeat", "avg_word_path", "longest_word_path", "length_url",
+        "nb_hyperlinks", "length_words_raw", "length_hostname", "shortest_word_path",
+        "shortest_words_raw", "nb_slash", "shortest_word_host", "avg_word_host",
+        "longest_word_host", "nb_redirection", "nb_www", "page_rank",
+    ]
+    SCALE_ROBUST = ["domain_registration_length", "web_traffic", "nb_extCSS",
+                    "longest_words_raw", "avg_words_raw", "nb_hyphens", "nb_dots"]
+    SCALE_MINMAX = [
+        "nb_percent", "nb_dollar", "nb_comma", "nb_space", "nb_semicolumn", "nb_colon",
+        "http_in_path", "nb_at", "nb_and", "nb_underscore", "nb_eq", "nb_com",
+        "phish_hints", "nb_qm", "nb_subdomains", "statistical_report",
+    ]
+    IMPUTE_MEDIAN = ["domain_age", "domain_registration_length"]
 
-    # 3. Cột không phải số -> báo lỗi
-    check_numeric(X_df, f"Dataset '{name}'")
-    X_df = X_df.astype(float).replace([np.inf, -np.inf], np.nan)
-    n_inf = int(np.isinf(df.drop(columns=[target] + drop_cols).select_dtypes(include="number")).sum().sum())
+    # ---------- 1. Bỏ dòng trùng (trước khi tách X_df / y) ----------
+    df = df.drop_duplicates(subset=["url"], keep="last")
+    raw_feat_cols = [c for c in df.columns if c not in (target, "url")]
+    df = df.drop_duplicates(subset=raw_feat_cols, keep="first").reset_index(drop=True)
+    y, label_map = encode_label(df[target], spec)
 
-    # 4. Làm sạch riêng của dataset
-    initial_cols = list(X_df.columns)
-    X_df, y = CLEANERS[name](X_df.copy(), y.copy(), spec)
-    X_df, y = X_df.reset_index(drop=True), np.asarray(y).astype(int)
-    if len(X_df) != len(y):
-        raise ValueError(f"Hàm làm sạch của '{name}' trả về số dòng feature ({len(X_df)}) khác số nhãn ({len(y)})")
-    check_numeric(X_df, f"Dataset '{name}' sau hàm làm sạch")
-    X_df = X_df.astype(float).replace([np.inf, -np.inf], np.nan)
-    if set(np.unique(y)) != {0, 1}:
-        raise ValueError(f"Dataset '{name}': sau làm sạch nhãn phải còn đủ cả 2 lớp 0 và 1")
-    dropped = [{"name": c, "reason": "bị loại bởi hàm làm sạch riêng của dataset"}
-               for c in initial_cols if c not in X_df.columns]
+    # ---------- 2. Bỏ cột định danh, nhãn và 6 cột hằng số ----------
+    X_df = df.drop(columns=[target, "url"] + CONST_COLS).astype(float)
+    assert X_df.shape[1] == 81, f"Kỳ vọng 81 cột feature, hiện có {X_df.shape[1]}"
 
-    # 5. Cột hằng số (không dùng nhãn; hằng số trên toàn dữ liệu thì hằng số trên mọi cách chia)
-    if cfg["drop_constant_features"]:
-        const = [c for c in X_df.columns if X_df[c].nunique(dropna=True) <= 1]
-        dropped += [{"name": c, "reason": "hằng số (chỉ 1 giá trị duy nhất)"} for c in const]
-        X_df = X_df.drop(columns=const)
-    if X_df.shape[1] == 0:
-        raise ValueError(f"Dataset '{name}': không còn feature nào sau tiền xử lý")
+    # ---------- 3. Giá trị đặc biệt (TRƯỚC log1p) ----------
+    X_df.loc[X_df["domain_age"] < 0, "domain_age"] = np.nan
+    X_df.loc[X_df["domain_registration_length"] <= 0, "domain_registration_length"] = np.nan
+    X_df.loc[X_df["web_traffic"] == 0, "web_traffic"] = 20_000_000.0
 
-    report = {
-        "dataset": name, "raw_path": str(path),
-        "n_raw_rows": n_raw_rows, "n_raw_columns": n_raw_cols,
-        "non_feature_columns": [target] + drop_cols,
-        "n_features_initial": n_initial,                      # sau khi loại target và drop_cols
-        "n_features_dropped": len(dropped),
-        "dropped_features": dropped,                          # [{name, reason}]
-        "n_features_final": X_df.shape[1],                    # số feature đưa vào thuật toán tối ưu
-        "n_rows_final": len(y), "n_rows_dropped": n_raw_rows - len(y),
-        "n_inf_cells_to_nan": n_inf,
-        "n_nan_cells": int(X_df.isna().sum().sum()),          # sẽ được impute ở make_split
-        "label_encoding": {"1": spec["positive_label"],
-                           "0": [v for v in df[target].unique().tolist() if v != spec["positive_label"]][0]},
-        "n_positive": int(y.sum()), "n_negative": int((1 - y).sum()),
-    }
-    out_dir = cfg["processed_dir"] / name
-    out_dir.mkdir(parents=True, exist_ok=True)
-    (out_dir / "preprocess_report.json").write_text(
-        json.dumps({**report, "feature_names": list(X_df.columns)}, ensure_ascii=False, indent=1, default=str),
-        encoding="utf-8")
-    return {"name": name, "X_df": X_df, "y": y, "feature_names": list(X_df.columns), "report": report}
+    # ---------- 4. Biến đổi tĩnh ----------
+    for c in RATIO_100:
+        X_df[c] = (X_df[c] / 100.0).clip(0.0, 1.0)
+    for c in RATIO_01:
+        X_df[c] = X_df[c].clip(0.0, 1.0)
+    for c in LOG1P_COLS:
+        # NaN được bỏ qua khi tính min; chỉ chặn giá trị <= -1 làm log1p ra NaN/-inf
+        if X_df[c].min() <= -1:
+            raise ValueError(f"Cột '{c}' có giá trị <= -1, không thể log1p")
+        X_df[c] = np.log1p(X_df[c])
+
+    # ---------- Khai báo imputers / scalers cho đủ 81 cột ----------
+    imputers = uniform(X_df.columns, None)
+    for c in IMPUTE_MEDIAN:
+        imputers[c] = "median"
+
+    scalers = uniform(X_df.columns, None)           # 31 nhị phân + 10 tỷ lệ giữ None
+    for cols, how in ((SCALE_STANDARD, "standard"),
+                      (SCALE_ROBUST, "robust"),
+                      (SCALE_MINMAX, "minmax")):
+        for c in cols:
+            scalers[c] = how
+
+    # ---------- Kiểm tra xác minh ----------
+    feat = set(X_df.columns)
+    assert set(imputers) == feat and set(scalers) == feat, "imputers/scalers chưa đủ 81 cột"
+    assert len(LOG1P_COLS) == 35 and len(set(LOG1P_COLS)) == 35
+    assert len(BINARY_COLS) == 31 and len(RATIO_100) + len(RATIO_01) == 10
+    assert (len(SCALE_STANDARD), len(SCALE_ROBUST), len(SCALE_MINMAX)) == (17, 7, 16)
+    assert sum(v is None for v in scalers.values()) == 41
+    assert sum(v == "median" for v in imputers.values()) == 2
+    assert sum(v is None for v in imputers.values()) == 79
+    assert len(X_df) == len(y)
+    assert set(BINARY_COLS) | set(RATIO_100) | set(RATIO_01) == {c for c, v in scalers.items() if v is None}
+    assert not np.isinf(X_df.to_numpy()).any(), "X_df chứa giá trị vô cực"
+
+    return {"X_df": X_df, "y": y, "label_map": label_map,
+            "imputers": imputers, "scalers": scalers}
 
 
 # ----------------------------------------------------------------------------
-# Giai đoạn B: chia train/test, impute, scale (theo seed)
+# Vrbancic et al. (2020): toàn bộ cột là feature số, nhãn 0/1 ở cột 'phishing'
 # ----------------------------------------------------------------------------
-def fit_transform_pair(X_fit, X_other, cfg, name=""):
-    """Impute + scale với tham số học CHỈ từ X_fit, áp cho cả X_fit và X_other. Trả về (X_fit', X_other').
+def prepare_vrbancic(df, spec):
+    y, label_map = encode_label(df[spec["target_col"]], spec)
+    X_df = df.drop(columns=[spec["target_col"]])
 
-    Dùng cho (train, test) trong make_split và cho (train của fold, validation của fold) trong pipeline.split_data.
-    """
-    steps = []
-    if cfg["impute_strategy"]:
-        steps.append(("imputer", SimpleImputer(strategy=cfg["impute_strategy"], keep_empty_features=True)))
-    if cfg["scale"]:
-        steps.append(("scaler", StandardScaler()))
-    if not steps:
-        n_nan = int(np.isnan(X_fit).sum() + np.isnan(X_other).sum())
-        if n_nan:
-            raise ValueError(f"Dữ liệu '{name}' còn {n_nan} ô NaN nhưng impute_strategy=None")
-        return X_fit, X_other
-    transformer = Pipeline(steps).fit(X_fit)
-    return transformer.transform(X_fit), transformer.transform(X_other)
+    # TODO (nhóm chốt): giá trị -1 = thành phần URL không tồn tại (có thể đổi thành NaN hoặc giữ nguyên làm
+    # mã đặc biệt); bỏ dòng trùng; khai báo impute/scale riêng cho từng cột nếu cần.
+    return {"X_df": X_df, "y": y, "label_map": label_map,
+            "imputers": uniform(X_df.columns, "median"),
+            "scalers": uniform(X_df.columns, "standard")}
 
 
-def make_split(base, cfg, seed):
-    """Chia train/test theo seed rồi impute + scale với tham số học từ TRAIN (test chỉ được transform).
-
-    Trả về dict: X_train, y_train, X_test, y_test (đã xử lý), X_train_raw (chưa impute/scale), feature_names, info.
-    """
-    X, y = base["X_df"].to_numpy(dtype=float), base["y"]
-    train_idx, test_idx = train_test_split(np.arange(len(y)), test_size=cfg["test_ratio"],
-                                           stratify=y, random_state=seed)
-    X_train_raw, X_test_raw = X[train_idx], X[test_idx]
-    n_nan_train, n_nan_test = int(np.isnan(X_train_raw).sum()), int(np.isnan(X_test_raw).sum())
-    X_train, X_test = fit_transform_pair(X_train_raw, X_test_raw, cfg, base["name"])
-
-    out = {
-        "X_train": X_train, "y_train": y[train_idx], "X_test": X_test, "y_test": y[test_idx],
-        "X_train_raw": X_train_raw,                    # để pipeline fit lại preprocessing cho từng fold CV
-        "feature_names": base["feature_names"],
-        "info": {"seed": seed, "n_train": len(train_idx), "n_test": len(test_idx),
-                 "nan_imputed_train": n_nan_train, "nan_imputed_test": n_nan_test,
-                 "positive_rate_train": float(y[train_idx].mean()), "positive_rate_test": float(y[test_idx].mean()),
-                 "impute": cfg["impute_strategy"], "scale": bool(cfg["scale"]),
-                 "fit_on": "train (test chỉ được transform)"},
-    }
-    if seed in cfg["save_processed_seeds"]:
-        d = cfg["processed_dir"] / base["name"]
-        d.mkdir(parents=True, exist_ok=True)
-        np.savez_compressed(d / f"seed{seed}.npz", X_train=out["X_train"], y_train=out["y_train"],
-                            X_test=out["X_test"], y_test=out["y_test"],
-                            feature_names=np.array(base["feature_names"]))
-    return out
+# Đăng ký: tên dataset -> hàm tiền xử lý riêng
+PREPROCESSORS = {
+    "hannousse": prepare_hannousse,
+    "vrbancic": prepare_vrbancic,
+}
