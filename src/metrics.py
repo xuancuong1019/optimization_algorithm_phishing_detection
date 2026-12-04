@@ -1,7 +1,7 @@
 """
 metrics.py - Các metric (để chọn cho hàm fitness và để báo cáo) và công thức fitness.
 
-Mọi metric có dạng f(y_true, y_pred) -> số, LỚN HƠN = TỐT HƠN.
+Mọi metric có dạng f(y_true, y_pred) -> số
 Thêm metric mới: viết hàm cùng dạng rồi đăng ký vào METRICS.
 """
 from sklearn.metrics import (accuracy_score, balanced_accuracy_score,

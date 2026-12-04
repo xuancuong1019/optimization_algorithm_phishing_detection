@@ -7,10 +7,10 @@ Quy ước chung:
   * Mỗi thuật toán chỉ cần viết hàm `search(evaluate, n_features, rng)`:
       - gọi `evaluate(mask)` để lấy fitness của một mask (mask có thể là bool hoặc 0/1)
       - cứ việc lặp; khi hết ngân sách hoặc hội tụ, `evaluate` sẽ tự ngắt thuật toán
-  * Đếm số lần gọi, cache, ghi lịch sử hội tụ, đo thời gian fitness, dừng theo ngân sách / dừng sớm
+  * Đếm số lần gọi, cache (luôn bật), ghi lịch sử hội tụ, dừng theo ngân sách / dừng sớm
     đều do lớp Tracker + BaseOptimizer.run lo -> mọi thuật toán được so sánh công bằng.
 
-Hiện có: SA, GA, PSO, ACO (và RS - random search, dùng làm mốc nếu muốn).
+Hiện có: SA, GA, PSO, ACO và RS (random search, mốc so sánh ngẫu nhiên).
 Thêm thuật toán mới (ví dụ GWO, WOA): kế thừa BaseOptimizer, viết search(), đăng ký vào OPTIMIZERS,
 rồi thêm tên và tham số vào CONFIG["optimizers"]. Thuật toán dùng biến liên tục tự chuyển sang mask
 nhị phân (sigmoid, ngưỡng...) trước khi gọi evaluate.
@@ -31,29 +31,21 @@ class StopSearch(Exception):
 class Tracker:
     """Bọc hàm fitness: cache, đếm, nhớ nghiệm tốt nhất, ghi lịch sử, đo thời gian, kiểm tra điều kiện dừng.
 
-    Cache an toàn vì fitness là xác định (cùng mask -> cùng giá trị), nên cache KHÔNG làm
-    thay đổi quỹ đạo tìm kiếm, chỉ làm giảm thời gian. Mỗi lần chạy có một cache riêng.
-
-    Thời gian fitness được ghi hai cách:
-      fit_time_actual  : tổng thời gian thực sự tính fitness (chỉ tính các lần cache miss)
-      fit_time_nocache : tổng thời gian nếu KHÔNG có cache. Mỗi lần gọi (kể cả cache hit) được cộng
-                         thời gian đo được ở lần tính đầu tiên của chính mask đó.
+    Cache luôn bật: fitness là xác định (cùng mask -> cùng giá trị) nên mask đã có kết quả thì không tính lại.
+    Cache KHÔNG làm thay đổi quỹ đạo tìm kiếm, chỉ làm giảm thời gian. Mỗi lần chạy có một cache riêng.
     """
 
     def __init__(self, fitness_fn, max_evals, patience=None, min_delta=0.0,
-                 budget_on="calls", use_cache=True):
+                 budget_on="calls"):
         self.fitness_fn = fitness_fn
         self.max_evals = max_evals
         self.patience = patience
         self.min_delta = min_delta
         self.budget_on = budget_on
-        self.use_cache = use_cache
 
-        self.cache = {}                # mask (bytes) -> (fitness, giây tính lần đầu)
+        self.cache = {}                # mask (bytes) -> fitness
         self.n_calls = 0               # số lần thuật toán gọi fitness
         self.n_fits = 0                # số lần thực sự tính fitness (cache miss)
-        self.fit_time_actual = 0.0
-        self.fit_time_nocache = 0.0
 
         self.best_fitness = np.inf
         self.best_mask = None
@@ -80,18 +72,13 @@ class Tracker:
         mask = np.asarray(mask, dtype=bool)
         key = mask.tobytes()
 
-        if self.use_cache and key in self.cache:
-            f, secs = self.cache[key]                       # cache hit: không tính lại
+        if key in self.cache:
+            f = self.cache[key]                             # cache hit: không tính lại
         else:
-            t = time.perf_counter()
             f = self.fitness_fn(mask)
-            secs = time.perf_counter() - t
             self.n_fits += 1
-            self.fit_time_actual += secs
-            if self.use_cache:
-                self.cache[key] = (f, secs)
+            self.cache[key] = f
         self.n_calls += 1
-        self.fit_time_nocache += secs
 
         if f < self.best_fitness - self.min_delta:
             self.since_improve = 0
@@ -112,9 +99,9 @@ class BaseOptimizer:
         raise NotImplementedError
 
     def run(self, fitness_fn, n_features, seed, max_evals, patience=None, min_delta=0.0,
-            budget_on="calls", use_cache=True):
+            budget_on="calls"):
         rng = np.random.default_rng(seed)
-        tracker = Tracker(fitness_fn, max_evals, patience, min_delta, budget_on, use_cache)
+        tracker = Tracker(fitness_fn, max_evals, patience, min_delta, budget_on)
         try:
             self.search(tracker, n_features, rng)
         except StopSearch:
@@ -126,8 +113,6 @@ class BaseOptimizer:
             "times": tracker.times,
             "n_calls": tracker.n_calls,
             "n_fits": tracker.n_fits,
-            "fit_time_actual": tracker.fit_time_actual,
-            "fit_time_nocache": tracker.fit_time_nocache,
             "stop_reason": tracker.stop_reason,
         }
 
