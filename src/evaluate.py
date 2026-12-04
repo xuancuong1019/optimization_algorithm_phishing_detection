@@ -8,13 +8,13 @@ Mỗi kết quả là một dict gồm: chất lượng nghiệm, số feature, 
 Các khía cạnh được so sánh:
   1. Chất lượng nghiệm : fitness và metric CV trong lúc tìm kiếm, metric trên test (F1, accuracy...)
   2. Giảm feature      : số feature được chọn, % feature giảm được so với dùng toàn bộ
-  3. Chi phí, hội tụ   : số lần gọi/huấn luyện, cache hit, thời gian, thời gian không cache (ước tính),
+  3. Chi phí, hội tụ   : số lần gọi/huấn luyện, cache hit, thời gian,
                          số lần gọi và thời gian để đạt nghiệm cuối, đường hội tụ
   4. Tổng quát hóa     : (a) độ lệch chuẩn qua các seed, (b) độ ổn định tập feature giữa các seed (Jaccard),
                          (c) khoảng chênh giữa metric lúc tìm kiếm và trên test, (d) thứ hạng qua các dataset
 
 Ngoài ra: báo cáo tiền xử lý (số feature ban đầu, bị loại, danh sách bị loại) và kiểm tra mọi thuật toán cùng
-(dataset, seed) dùng đúng cùng dữ liệu (so mã băm dữ liệu).
+(dataset, seed) dùng đúng cùng dữ liệu (so mã băm dữ liệu). Cột bỏ theo kịch bản (cfg["drop_cols"]) cũng được ghi.
 
 Đầu ra (trong out_dir): runs.csv, summary.csv, stability.csv, cross_dataset.csv, report.txt, preprocess_report.json,
   selected_features.json, feature_frequency_<dataset>.csv, convergence_<dataset>.png, comparison_<dataset>.png
@@ -36,7 +36,7 @@ from src.config import final_models
 
 BASELINE = "all_features"       # tên dòng baseline (dùng toàn bộ feature)
 COST_COLS = ["n_evals", "n_fits", "cache_hit_rate", "evals_to_best",
-             "time_to_best_s", "time_s", "time_nocache_s"]
+             "time_to_best_s", "time_s"]
 
 
 def final_col(model, metric):
@@ -75,12 +75,10 @@ def column_groups(cfg):
         main.append(final_col(wm, "accuracy"))
     extra = [final_col(m, metric) for m in final_models(cfg)[1:]]     # classifier thêm (vd lightgbm)
     return {
-        "1. CHẤT LƯỢNG NGHIỆM (search_score = metric CV lúc tìm kiếm; final_* = metric trên test; "
-        "gen_gap = search_score - test)":
+        "1. CHẤT LƯỢNG NGHIỆM":
             ["best_fitness", "search_score"] + main + extra + ["gen_gap"],
         "2. GIẢM FEATURE": ["n_selected", "reduction_pct"],
-        "3. CHI PHÍ VÀ TỐC ĐỘ HỘI TỤ (evals_to_best, time_to_best_s = lúc đạt nghiệm cuối; "
-        "time_nocache_s = ước tính nếu không cache)": COST_COLS,
+        "3. CHI PHÍ VÀ TỐC ĐỘ HỘI TỤ": COST_COLS,
     }
 
 
@@ -92,10 +90,7 @@ def summarize(df, columns):
 
 
 def feature_stability(results):
-    """Độ ổn định tập feature giữa các seed: Jaccard trung bình của mọi cặp mask (1 = giống hệt nhau).
-
-    Lưu ý: mỗi seed là một cách chia dữ liệu khác nhau, nên chỉ số này đo cả độ nhạy với dữ liệu lẫn tính ngẫu nhiên.
-    """
+    # Độ ổn định tập feature giữa các seed: Jaccard trung bình của mọi cặp mask (1 = giống hệt nhau).
     groups = {}
     for r in results:
         groups.setdefault((r["dataset"], r["optimizer"]), []).append(r["mask"])
@@ -125,7 +120,7 @@ def cross_dataset_table(summary, cfg):
     d = d[d["optimizer"] != BASELINE]
     out = {}
     for col, higher_is_better, label in [(primary, True, "test"), ("reduction_pct", True, "reduction"),
-                                         ("time_nocache_s", False, "time")]:
+                                         ("time_s", False, "time")]:
         mean = d.pivot_table(index="optimizer", columns="dataset", values=f"{col}_mean", observed=True)
         rank = mean.rank(ascending=not higher_is_better, method="min")
         out[f"{label}: {col} (TB qua dataset)"] = mean.mean(axis=1)
@@ -156,16 +151,19 @@ def check_data_consistency(results, baselines):
 def format_preprocess(rep):
     """Báo cáo tiền xử lý của một dataset: số feature ban đầu, số bị loại, danh sách bị loại."""
     lines = [
-        f"TIỀN XỬ LÝ {rep['dataset']}: {rep['n_raw_rows']} dòng x {rep['n_raw_columns']} cột "
-        f"(loại cột không phải feature: {rep['non_feature_columns']})",
-        f"  Feature ban đầu: {rep['n_features_initial']} | bị loại: {rep['n_features_dropped']} | "
+        f"TIỀN XỬ LÝ {rep['dataset']}: {rep['n_raw_rows']} dòng x {rep['n_raw_columns']} cột (cột nhãn: {rep['target_col']})",
+        f"  Feature ban đầu (mọi cột trừ nhãn): {rep['n_features_initial']} | bị loại: {rep['n_features_dropped']} | "
         f"còn lại đưa vào thuật toán: {rep['n_features_final']}",
     ]
     for d in rep["dropped_features"]:
         lines.append(f"    - {d['name']}: {d['reason']}")
+    if rep["scenario_drop_cols"]:
+        lines.append(f"  Kịch bản yêu cầu bỏ {len(rep['scenario_drop_cols'])} cột; không có trong dữ liệu (bỏ qua): "
+                     f"{rep['scenario_drop_not_found'] or 'không'}")
     lines.append(f"  Dòng: còn {rep['n_rows_final']} (bị loại {rep['n_rows_dropped']}) | nhãn 1 = {rep['label_encoding']['1']!r}: "
                  f"{rep['n_positive']}, nhãn 0 = {rep['label_encoding']['0']!r}: {rep['n_negative']}")
     lines.append(f"  Ô NaN sẽ được impute (fit trên train): {rep['n_nan_cells']} | ô inf đổi thành NaN: {rep['n_inf_cells_to_nan']}")
+    lines.append(f"  Impute/scale từng cột (do preprocess của dataset khai báo): {rep['transforms']}")
     return "\n".join(lines)
 
 
@@ -206,7 +204,7 @@ def plot_convergence(results, dataset, cfg, path):
         ax.plot(x, mean, label=opt, color=colors[opt])
         ax.fill_between(x, mean - std, mean + std, alpha=0.2, color=colors[opt])
     ax.set_xlabel("Số lần gọi fitness")
-    ax.set_ylabel("Fitness tốt nhất (thấp hơn = tốt hơn)")
+    ax.set_ylabel("Fitness tốt nhất")
     ax.set_title(f"Đường hội tụ - {dataset} (trung bình ± std qua các seed)")
     ax.legend()
     ax.grid(alpha=0.3)
@@ -216,7 +214,7 @@ def plot_convergence(results, dataset, cfg, path):
 
 
 def plot_comparison(summary, stab, dataset, cfg, path):
-    """4 biểu đồ: metric trên test, % feature giảm, thời gian (thực tế vs ước tính không cache), độ ổn định feature."""
+    """4 biểu đồ: metric trên test, % feature giảm, thời gian tìm kiếm, độ ổn định feature."""
     colors = _colors(cfg)
     primary = final_col(cfg["wrapper_model"], cfg["metric"])
     s = summary.loc[dataset]
@@ -234,14 +232,10 @@ def plot_comparison(summary, stab, dataset, cfg, path):
     ax.set_title(f"{primary} trên test (mean ± std qua seed)")
 
     axes[0, 1].bar(x, s.loc[opts, "reduction_pct_mean"], yerr=s.loc[opts, "reduction_pct_std"], capsize=4, color=c)
-    axes[0, 1].set_title("% feature giảm được")
+    axes[0, 1].set_title("tỷ lệ feature giảm được")
 
-    ax = axes[1, 0]
-    ax.bar(x - 0.2, s.loc[opts, "time_s_mean"], 0.4, label="thực tế (có cache)", color=c)
-    ax.bar(x + 0.2, s.loc[opts, "time_nocache_s_mean"], 0.4, label="ước tính không cache", color=c, alpha=0.45)
-    ax.set_title("Thời gian tìm kiếm (s)")
-    ax.set_ylim(0, 1.3 * s.loc[opts, ["time_s_mean", "time_nocache_s_mean"]].to_numpy().max())   # chừa chỗ cho chú thích
-    ax.legend(loc="upper center", ncol=2, fontsize=8)
+    axes[1, 0].bar(x, s.loc[opts, "time_s_mean"], yerr=s.loc[opts, "time_s_std"], capsize=4, color=c)
+    axes[1, 0].set_title("Thời gian tìm kiếm (s, có cache)")
 
     st = stab.loc[dataset]
     axes[1, 1].bar(x, st.loc[opts, "jaccard_mean"], color=c)
@@ -281,7 +275,7 @@ def build_report(summary, stab, cross, cfg, meta, consistency=""):
     lines = [
         f"Classifier wrapper: {cfg['wrapper_model']} | classifier đánh giá cuối: {final_models(cfg)} | "
         f"metric fitness: {cfg['metric']} | w = {cfg['w']}",
-        f"Ngân sách: {cfg['max_evals']} ({cfg['budget_on']}) | patience: {cfg['patience']} | cache: {cfg['use_cache']} | "
+        f"Ngân sách: {cfg['max_evals']} ({cfg['budget_on']}) | patience: {cfg['patience']} | cache: luôn bật | "
         f"số seed: {len(cfg['seeds'])} | CV fitness: {cfg['cv_folds']}-fold | train cuối: {cfg['final_train_scope']}",
         consistency,
     ]
@@ -291,8 +285,8 @@ def build_report(summary, stab, cross, cfg, meta, consistency=""):
         i = meta[dataset]["info"]
         sp = meta[dataset]["splits"]
         lines += ["", "=" * 100, format_preprocess(meta[dataset]["preprocess"]),
-                  f"  Chia và xử lý theo seed ({len(sp)} seed): impute {cfg['impute_strategy']}, scale {cfg['scale']}, "
-                  f"fit trên train rồi chỉ transform test; trong CV của fitness fit lại theo từng fold "
+                  f"  Chia và xử lý theo seed ({len(sp)} seed): fit impute/scale trên train rồi chỉ transform test; "
+                  f"trong CV của fitness fit lại theo từng fold "
                   f"({cfg['cv_folds']} lần/seed); ô NaN đã impute ở train/test (seed đầu): "
                   f"{next(iter(sp.values()))['nan_imputed_train']}/{next(iter(sp.values()))['nan_imputed_test']}",
                   f"DATASET {dataset}: {i['n_samples']} mẫu ({i['phishing_rate']:.1%} phishing), {i['n_features']} feature | "

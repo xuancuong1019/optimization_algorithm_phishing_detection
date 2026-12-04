@@ -4,16 +4,16 @@ main.py - Điều phối: chạy toàn bộ thí nghiệm theo một kịch bả
 Chạy từ thư mục gốc của project:
     python -m src.main --scenario quick
     python -m src.main --scenario compare
-    python -m src.main --scenario compare --wrapper rf
-    python -m src.main --scenario compare --extra-final lightgbm
+    python -m src.main --scenario compare --wrapper svm
+    python -m src.main --scenario no_post_analysis         # bỏ biến hậu kiểm (điền POST_ANALYSIS_DROP trong config.py)
     python -m src.main --scenario quick --datasets hannousse
 
 Chạy từ notebook (ví dụ để demo):
     from src.main import run_scenario
     results, out_dir = run_scenario("quick", overrides={"seeds": [0, 1, 2], "metric": "accuracy"})
 
-Cấu trúc: mỗi dataset được tiền xử lý một lần (kiểm tra, làm sạch, báo cáo feature bị loại); với mỗi (dataset, seed)
-preprocess chia train/test và impute/scale, rồi baseline và từng thuật toán chạy trên CÙNG một bộ dữ liệu đó qua
+Cấu trúc: mỗi dataset được chuẩn bị một lần (preprocess riêng của dataset, kiểm tra, bỏ cột theo kịch bản, báo cáo
+feature bị loại); với mỗi (dataset, seed) pipeline chia train/test và impute/scale, rồi baseline và từng thuật toán chạy trên CÙNG một bộ dữ liệu đó qua
 pipeline.py (chỉ trả kết quả). Cuối cùng evaluate.save_report tổng hợp, in và lưu mọi thứ vào
 results/<kịch bản>_<thời gian>/.
 """
@@ -21,6 +21,7 @@ import argparse
 import pickle
 import sys
 import warnings
+import gc
 from datetime import datetime
 from pathlib import Path
 
@@ -31,6 +32,7 @@ from threadpoolctl import threadpool_limits
 
 from src.config import SCENARIOS, get_config
 from src.evaluate import print_preprocess, save_report
+from src.models import WRAPPER_POOL
 from src.pipeline import (check_config, data_info, load_data, run_baseline, run_one,
                           split_data, warm_up)
 
@@ -49,6 +51,7 @@ def run_scenario(name="quick", overrides=None):
           f"wrapper {cfg['wrapper_model']}, {len(cfg['optimizers'])} thuật toán, ngân sách {cfg['max_evals']}")
 
     results, baselines, meta = [], [], {}
+    interrupted = False
     try:
         # Cố định số luồng BLAS cho cả thí nghiệm để thời gian đo ổn định (None = không giới hạn)
         with threadpool_limits(limits=cfg["blas_threads"]):
@@ -56,6 +59,8 @@ def run_scenario(name="quick", overrides=None):
                 for seed in cfg["seeds"]:
                     # Một bộ dữ liệu cho mỗi (dataset, seed): chia train/test, impute, scale, search set, fold CV.
                     # Baseline và mọi thuật toán bên dưới dùng chung đúng đối tượng này.
+                    data = None
+                    gc.collect()
                     data = split_data(base, cfg, seed)
                     m = meta.setdefault(dataset, {"feature_names": base["feature_names"], "info": data_info(base, data),
                                                   "preprocess": base["report"], "splits": {}})
@@ -69,13 +74,15 @@ def run_scenario(name="quick", overrides=None):
                         results.append(run_one(dataset, opt_name, data, cfg, seed))
                         print(f"[{dataset}] seed {seed} {opt_name}: xong ({results[-1]['time_s']:.0f}s)")
     except KeyboardInterrupt:
+        interrupted = True
         print("\nĐã dừng giữa chừng: báo cáo chỉ gồm các lần chạy đã xong.")
 
     if not results:
         print("Chưa có kết quả nào để báo cáo.")
         return results, None
 
-    out_dir = cfg["results_dir"] / f"{name}_{datetime.now():%Y%m%d_%H%M%S}"
+    suffix = "_partial" if interrupted else ""
+    out_dir = cfg["results_dir"] / f"{name}_{datetime.now():%Y%m%d_%H%M%S}{suffix}"
     out_dir.mkdir(parents=True, exist_ok=True)
     # Lưu kết quả thô để có thể chạy lại evaluate (python -m src.evaluate <thư mục>) mà không phải chạy lại thí nghiệm
     with open(out_dir / "raw_results.pkl", "wb") as f:
@@ -88,7 +95,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Feature selection bằng metaheuristic")
     parser.add_argument("--scenario", default="quick", choices=list(SCENARIOS), help="kịch bản cần chạy")
     parser.add_argument("--datasets", nargs="+", help="chỉ chạy các dataset này (mặc định: theo config)")
-    parser.add_argument("--wrapper", choices=["svm", "rf"], help="classifier dùng trong vòng wrapper")
+    parser.add_argument("--wrapper", choices=WRAPPER_POOL, help="classifier dùng trong vòng wrapper")
     parser.add_argument("--extra-final", nargs="+", help="classifier thêm ở bước đánh giá cuối, vd lightgbm")
     args = parser.parse_args()
 

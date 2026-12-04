@@ -222,3 +222,20 @@ __marimo__/
 # CSV
 *.csv
 
+# IDEs
+.idea/
+.vscode/
+
+# Kết quả chạy và dữ liệu sinh ra
+results/
+data/processed/
+*.pkl
+*.npz
+
+# Dữ liệu gốc
+data/raw/*
+!data/raw/.gitkeep
+
+# Hệ điều hành
+.DS_Store
+Thumbs.db

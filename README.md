@@ -1,92 +1,110 @@
-# Phishing URL Classification — So sánh các thuật toán chọn đặc trưng (FS)
+# Metaheuristic Feature Selection cho Phishing Website Detection
 
-## 1. Mục tiêu
-Phân loại nhị phân trang web lừa đảo (phishing) và uy tín (legitimate), trọng tâm là **so sánh hiệu quả của các thuật toán tối ưu trong việc chọn đặc trưng**.
+So sánh 4 thuật toán tối ưu metaheuristic (SA, GA, PSO, ACO) trong bài toán chọn đặc trưng kiểu wrapper, chạy trên 2 bộ dữ liệu:
 
-Tài liệu này **tóm lược các lỗi tiềm ẩn phát hiện được ở bước EDA** trên hai dataset. EDA chỉ *ghi nhận* lỗi, **không loại và không sửa** cột nào: toàn bộ đặc trưng được giữ nguyên để đánh giá các thuật toán FS trên dữ liệu gốc.
-
-| Notebook | Dataset | Mã lỗi |
-|---|---|---|
-| `01_eda_dataset_B_05_2020.ipynb` | `dataset_B_05_2020.csv` | `L1`–`L22` |
-| `01_eda_dataset_small.ipynb` | `dataset_small.csv` | `L1`–`L19` |
-
-*(Mã `L#` của hai dataset độc lập nhau; mỗi mã đều có bằng chứng trong cell tương ứng của notebook.)*
-
-## 2. Tổng quan hai dataset
-
-| | dataset_B_05_2020 | dataset_small |
-|---|---|---|
-| Số dòng × số đặc trưng | 11.430 × 87 | 58.645 × 111 |
-| Nhãn | 5.715 phishing / 5.715 legit (cân bằng) | 30.647 phishing / 27.998 legit |
-| Ô NaN | 0 | 0 |
-| Kiểu dữ liệu | số, 5 nhóm (URL-cấu trúc, URL-thống kê, HTML-liên kết, HTML-nội dung, tra cứu ngoài) | số (110 int, 1 float), 6 nhóm (`_url`, `_domain`, `_directory`, `_file`, `_params`, tra cứu ngoài) |
-| Có dictionary tác giả | Có | Không (nhóm cột suy ra từ hậu tố tên cột) |
-| Phân loại cột | 6 hằng số · 31 nhị phân · 19 rời rạc · 31 liên tục | 13 hằng số · 13 nhị phân · 61 rời rạc · 24 liên tục |
-
-Cả hai dataset **không có NaN**, nhưng thiếu dữ liệu được **mã hóa ngầm** bằng giá trị số (xem mục 4).
-
-## 3. Lỗi theo từng dataset
-
-### 3.1 dataset_B_05_2020
-
-| Nhóm lỗi | Mã | Cột liên quan | Bằng chứng chính |
+| Tên trong config | Bộ dữ liệu | Mẫu / đặc trưng | File cần đặt vào `data/raw/` |
 |---|---|---|---|
-| Dòng trùng | L1 | toàn bộ | 174 dòng trùng đặc trưng (1 URL trùng), không mâu thuẫn nhãn |
-| Hằng số / gần hằng số | L3, L4, L6 | `nb_or`, `ratio_nullHyperlinks`, `ratio_intRedirection`, `ratio_intErrors`, `submit_email`, `sfh`; 13/31 nhị phân; `nb_dollar`, `nb_comma` | 6 cột chỉ có 1 giá trị; 13 cột nhị phân có thiểu số < 1%; 2 cột rời rạc ≥ 99,8% một giá trị |
-| Mã hóa / miền giá trị | L5, L8, L9 | `statistical_report`, `domain_age`, `domain_registration_length`, `links_in_tags`, `safe_anchor`, `ratio_intMedia`, `ratio_extMedia`, `ratio_extRedirection` | Cột cờ có 3 giá trị {0,1,2}; `domain_age` âm ở 1.837 dòng (1.781 dòng = −1); thang 0–100 lẫn với 0–1; `ratio_extRedirection` max = 2 (50 dòng > 1) |
-| Thiếu ẩn (số 0 giả) | L7, L10, L17 | `page_rank`, `web_traffic`, `nb_hyperlinks` và 9 cột HTML khác | 12 cột có ≥ 10% số 0 (`web_traffic` 38,9%, `page_rank` 23,3%); 14/19 cột HTML luôn = 0 khi `nb_hyperlinks = 0`; 1.381 trang không tải được (12,1%) |
-| Sai đơn vị | L12 | `domain_registration_length` | Trung vị 242, max 29.829: đơn vị là ngày, không phải năm như dictionary |
-| Phân phối / ngoại lai | L11 | 26/31 cột liên tục | \|skew\| ≥ 1; 6 cột skew ≥ 10; `length_url` max 1.641; `web_traffic` max ~10,8 triệu |
-| Ngữ nghĩa đảo / sai | L13, L14, L15, L18 | `https_token`, `google_index`, `domain_in_title`, `whois_registered_domain`, `dns_record`, `ip`, `nb_com` | `https_token` đảo giá trị (corr = −1 với URL, do gán giá trị nhị phân sai); `ip` = 1 ở 1.721 dòng nhưng chỉ 97 URL có host là IPv4; `nb_com` không tái lập được (lệch 62,9%); 4 cột nhị phân đổi chiều ngược logic tên |
-| Bất nhất logic | L19 | `ratio_extRedirection`, `char_repeat` | 2/16 bất biến bị vi phạm (50 dòng và 1 dòng) |
-| Dư thừa | L16, L21 | `ratio_intHyperlinks`/`ratio_extHyperlinks`; 4 cặp tương quan cao | Hai cột bù nhau tuyệt đối (tổng = 1 ở mọi trang sống); \|ρ\| 0,91–0,98: `nb_dots`–`nb_subdomains`, `longest_word_path`–`avg_word_path`, `nb_qm`–`nb_eq`, `length_url`–`length_words_raw` |
-| Liên quan nhãn | L20, L22 | các cột thiếu ẩn | `page_rank = 0`: 44,9% phishing vs 1,8% legit; `web_traffic = 0`: 63,2% vs 14,6%; các bất thường cộng dồn theo dòng (tỷ lệ phishing tăng từ ~16% lên 100%) |
+| `hannousse` | Web Page Phishing Detection (Hannousse & Yahiouche) | 11.430 / 87 (+ cột `url`), nhãn chữ `status` | `dataset_B_05_2020.csv` |
+| `vrbancic` | Datasets for phishing websites detection (Vrbančič et al.) | 58.645 (`dataset_small`) hoặc 88.647 (`dataset_full`) / 111, nhãn 0/1 `phishing` | `dataset_small.csv` |
 
-### 3.2 dataset_small
+## Cấu trúc
 
-| Nhóm lỗi | Mã | Cột liên quan | Bằng chứng chính |
-|---|---|---|---|
-| Dòng trùng | L1 | toàn bộ | 1.240 dòng trùng; 1.664 dòng thuộc nhóm trùng (87% legit); 6 nhóm (13 dòng) cùng đặc trưng nhưng khác nhãn |
-| Hằng số / gần hằng số | L2, L4, L6 | 13 cột `_domain`; 4 nhị phân; 11 rời rạc | 13 cột `_domain` luôn = 0 (tên miền không thể chứa các ký tự này); thiểu số < 1% hoặc chủ đạo ≥ 99% |
-| Sentinel -1 | L5, L8, L11 | 66/111 cột: 18 `_directory`, 18 `_file`, 20 `_params`, 10 cột tra cứu | -1 chiếm 6–87%; không có giá trị âm nào khác; làm méo mean/std (vd `params_length` mean 8,5 trong khi 87% dòng = -1) |
-| Mã hóa nhị phân sai | L3 | 7 cột `qty_questionmark_directory`, `qty_hashtag_directory`, `qty_slash_file`, `qty_questionmark_file`, `qty_hashtag_file`, `qty_dollar_file`, `qty_hashtag_params` | Mã hóa {-1, 0}; trùng khít chỉ báo "URL không có phần này" |
-| Khối thông tin lặp | L12, L13 | `*_directory` ⊇ `*_file`; khối `directory`/`file`/`params` | `length_url` = domain + directory + params đúng 99,4% (cộng thêm file chỉ đúng 63,0%); -1 xuất hiện đồng loạt trong mỗi khối, 0 dòng lẻ |
-| Mã hóa "tra cứu thất bại" không thống nhất | L7, L14, L15 | `qty_redirects`, `qty_mx_servers`, `tls_ssl_certificate`, `qty_nameservers`, `domain_spf` | Khi DNS lỗi: -1 ở cột này, 0 ở cột khác (số 0 có hai nghĩa); sentinel chia thành 2 cụm (DNS và WHOIS) |
-| Định danh bị mã hóa số | L10 | `asn_ip` | 2.567 mã lặp theo cụm (13335, 15169, 20013): là mã ASN nhưng lưu như số liên tục *(suy luận từ domain knowledge, cần đối chiếu dictionary)* |
-| Phân phối / ngoại lai | L9 | 23/24 cột liên tục | \|skew\| ≥ 1; 9 cột \|skew\| ≥ 10; `length_url` max 4.165 so với P99 = 253 |
-| Bất nhất logic | L16 | `time_domain_activation`/`time_domain_expiration`, `qty_params`, `qty_dot_domain`, `qty_tld_url`, `domain_in_ip`, `ttl_hostname` | 7/16 bất biến bị vi phạm; nặng nhất: 2.220 dòng WHOIS lệch, 237 dòng có `=` trong params nhưng `qty_params = 0` |
-| Dư thừa / tương quan giả | L18 | 629/652 cặp trong khối sentinel; `qty_equal_url` ↔ `*_params` | 30 cặp \|ρ\| = 1,000; chỉ 3 cặp dư thừa thật (`qty_slash_url`–`qty_slash_directory` 0,991, `qty_at_url`–`email_in_url` 0,974, `qty_slash_url`–`directory_length` 0,940) |
-| Liên quan nhãn | L17, L19 | các cột sentinel | "Không có path": 59,9% legit vs 2,4% phishing; số tín hiệu -1 liên quan mạnh đến nhãn nhưng không đơn điệu (86,8% phishing ở 0 tín hiệu, còn ~1% ở ≥ 8 tín hiệu) |
+```
+data/
+  raw/                 dữ liệu gốc
+  processed/           dữ liệu sau tiền xử lý (tự tạo khi chạy)
+src/
+  config.py            toàn bộ cấu hình + các kịch bản
+  preprocess.py        CHỈ phần riêng từng dataset: hàm prepare_<dataset> trả về X, nhãn 0/1, imputer/scaler từng cột
+  optimizers.py        SA, GA, PSO, ACO (+ RS) và Tracker (cache, đếm, dừng, đo thời gian fitness)
+  models.py            classifier: logreg, SVM, RF (dùng được trong wrapper), LightGBM (chỉ đánh giá cuối)
+  metrics.py           metric chọn cho fitness + công thức fitness
+  pipeline.py          phần chung: kiểm tra, bỏ cột, chia train/test, impute/scale; chạy MỘT (dataset, thuật toán, seed), TRẢ VỀ kết quả thô
+  evaluate.py          đọc kết quả thô, in, so sánh, vẽ biểu đồ, xuất báo cáo
+  main.py              điều phối: vòng lặp dataset x seed x thuật toán, lưu kết quả, gọi evaluate
+results/               mỗi lần chạy: results/<kịch bản>_<thời gian>/ (thêm hậu tố _partial nếu bị Ctrl+C)
+requirements.txt
+README.md
+.gitignore
+```
 
-## 4. Lỗi chung của hai dataset
+## Cách chạy
 
-| Lỗi chung | dataset_B_05_2020 | dataset_small |
-|---|---|---|
-| Cột hằng số / gần hằng số | 6 hằng số, 13 nhị phân, 2 rời rạc | 13 hằng số, 4 nhị phân, 11 rời rạc |
-| Thiếu dữ liệu mã hóa ngầm | -1 ở `domain_age`, số 0 giả ở 12 cột HTML/tra cứu | -1 ở 66/111 cột |
-| Lỗi thang đo / phân phối | Thang 0–100 lẫn 0–1; 26/31 cột lệch | 23/24 cột lệch; ngoại lai cực đoan |
-| Dư thừa giữa các cột | Hai cột bù nhau; 4 cặp \|ρ\| > 0,9 | `*_file` ⊂ `*_directory`; tương quan giả do sentinel |
-| Ngữ nghĩa / mã hóa sai | 5 cột đảo nghĩa, `ip` sai định nghĩa, `nb_com` không tái lập | 7 cột {-1,0} giả nhị phân; `asn_ip` là mã định danh |
-| Bất nhất logic | 2/16 bất biến | 7/16 bất biến |
-| Thiếu dữ liệu liên quan nhãn | Có (`page_rank`, `web_traffic`, trang chết) | Có (không có path, không có params, lỗi tra cứu) |
-| Dòng trùng | 174 dòng | 1.240 dòng, 6 nhóm mâu thuẫn nhãn |
+```bash
+pip install -r requirements.txt
 
-**Khác biệt đáng chú ý:**
-- dataset_B có lỗi **ngữ nghĩa** (đảo nghĩa, sai định nghĩa) do dictionary và cách gán giá trị.
-- dataset_small có lỗi **cấu trúc** (dùng -1 làm mã hóa chung, các phần URL chồng lấn nhau).
+python -m src.main --scenario quick                      # chạy thử nhanh (vài phút)
+python -m src.main --scenario compare                    # so sánh đầy đủ: 2 dataset, 10 seed, wrapper logreg
+python -m src.main --scenario no_post_analysis           # bỏ biến hậu kiểm (điền POST_ANALYSIS_DROP trong config.py)
+python -m src.main --scenario compare_svm                # wrapper dùng SVM (compare_rf: Random Forest)
+python -m src.main --scenario compare --datasets hannousse         # chỉ chạy một dataset
+python -m src.main --scenario compare --wrapper svm
+python -m src.evaluate results/<thư mục kết quả>         # tạo lại báo cáo từ kết quả đã lưu, không chạy lại thí nghiệm
+```
 
-## 5. Ảnh hưởng dự kiến đến việc so sánh thuật toán FS
-*(Đây là giả thuyết từ kết quả EDA, cần kiểm chứng ở bước thực nghiệm.)*
+Chạy từ thư mục gốc. Các kịch bản khác (`compare_early_stop`, `compare_unique_budget`) xem `SCENARIOS` trong `config.py`.
 
-| Nhóm thuật toán FS | Lỗi có thể ảnh hưởng |
-|---|---|
-| Lọc theo phương sai / near-constant | Cột hằng số và gần hằng số (dễ bị loại, kết quả có thể giống nhau giữa các thuật toán) |
-| Dựa trên tương quan / dư thừa (mRMR, CFS...) | Dư thừa tuyệt đối và tương quan giả do sentinel làm sai lệch số cặp "dư thừa" |
-| Dựa trên khoảng cách hoặc mô hình tuyến tính (L1, ANOVA...) | Sentinel -1 và thang đo lẫn lộn làm méo mean/std và hệ số |
-| Dựa trên nhãn (MI, thống kê đơn biến) | Mẫu thiếu dữ liệu lệch theo nhãn có thể khiến cột "thiếu" được xếp hạng cao dù không phản ánh tín hiệu thật |
-| Embedded / cây quyết định | Ít nhạy với thang đo, nhưng vẫn chịu ảnh hưởng của sentinel và dòng trùng |
+## Luồng hoạt động (cho mỗi dataset, mỗi seed)
 
-## 6. Phạm vi và hạn chế
-- EDA chỉ phát hiện và ghi nhận lỗi; việc xử lý (nếu có) thuộc bước tiền xử lý sau.
-- Một số kết luận là suy luận, cần đối chiếu mã nguồn hoặc dictionary của tác giả: `ip`, `nb_com` (dataset_B) và `asn_ip` (dataset_small).
-- Ngưỡng `WARNING` ở các bảng EDA (1%, 99%, \|skew\| ≥ 10, max/P99 ≥ 10, ≥ 10% số 0) là ngưỡng chọn tay, có thể điều chỉnh trong hàm `why()` của từng notebook.
+1. **Chia dữ liệu** (`pipeline.split_data`, stratified theo seed): 20% là **test** (không đụng tới khi tìm kiếm); 80% còn lại là **train**. Impute và scale được **fit trên train**, test chỉ được transform bằng tham số của train. Sau đó `pipeline.py` chọn một phần train làm **search set**: `min(search_ratio x |train|, search_max_samples)` mẫu, để giữ chi phí fitness chấp nhận được trên dataset lớn. Baseline và mọi thuật toán của cùng (dataset, seed) dùng chung đúng một bộ dữ liệu này (mảng đặt chỉ đọc; `evaluate` kiểm tra lại bằng mã băm dữ liệu).
+2. **Vòng wrapper**: thuật toán sinh mask nhị phân -> huấn luyện classifier wrapper (`logreg` mặc định, hoặc `svm`/`rf`, chọn bằng `wrapper_model`) qua **CV k-fold** trên search set (mặc định k = 3, fold cố định trong suốt lần chạy) -> fitness -> thuật toán cập nhật, đến khi dừng.
+   `fitness = w x (1 - metric_CV) + (1 - w) x (số feature chọn / tổng feature)`, cần **tối thiểu hóa**. Mặc định `metric = f1`, `w = 0.99`.
+3. **Đánh giá cuối**: huấn luyện lại với feature đã chọn trên phần train (`final_train_scope`), chấm trên test, cho `wrapper_model` và các classifier trong `extra_final_models` (mặc định `svm`, `rf`, `lightgbm`). logreg và svm nhạy với feature nhiễu nên là trọng tâm đánh giá chất lượng FS; rf và lightgbm bền với nhiễu nên chủ yếu để kiểm tra tập feature đã chọn có làm giảm hiệu năng so với baseline hay không.
+4. **Baseline** dùng toàn bộ feature chạy 1 lần cho mỗi (dataset, seed), ngoài vòng lặp thuật toán, cùng train/test với các thuật toán của seed đó.
+5. `seeds` (mặc định 10) quyết định cùng lúc cách chia dữ liệu, các fold CV và random của thuật toán.
+
+
+## Tiền xử lý và chuẩn bị dữ liệu
+
+**Riêng từng dataset (`preprocess.py`)**: mỗi dataset có một hàm `prepare_<dataset>(df, spec)` trả về dict gồm `X_df` (chỉ cột feature, toàn số, NaN được phép), `y` (0/1), `imputers` và `scalers` (cách impute/scale cho TỪNG cột: `mean|median|most_frequent|zero|None` và `standard|minmax|robust|None`), `label_map` (tùy chọn). Hàm chạy trước khi chia nên chỉ làm việc không học gì từ dữ liệu (bỏ dòng trùng, bỏ cột như `url`, đổi giá trị đặc biệt như -1/số âm thành NaN, clip, log1p). Cột không khai báo imputer/scaler dùng mặc định `impute_strategy`/`scale` trong config.
+
+**Phần chung (`pipeline.load_data`)**, một lần cho mỗi dataset, sai thì báo lỗi ngay chứ không âm thầm bỏ:
+1. Gọi hàm prepare của dataset; kiểm tra nhãn gồm đủ {0, 1}, cùng số dòng, mọi cột feature là số (cột không phải số làm báo lỗi kèm tên và ví dụ giá trị).
+2. Bỏ cột theo kịch bản (`cfg["drop_cols"][dataset]`): chỉ bỏ cột có trong dữ liệu và có trong danh sách; tên không tồn tại chỉ được ghi vào báo cáo. Bỏ sau preprocess nên số dòng và cách chia giống hệt giữa các kịch bản.
+3. Bỏ cột hằng số (`drop_constant_features`, mặc định bật).
+
+Báo cáo của từng dataset (in khi bắt đầu chạy, có trong `report.txt`, lưu ở `preprocess_report.json`): số feature ban đầu (mọi cột trừ nhãn), **danh sách feature bị loại kèm lý do** (bởi preprocess, bởi kịch bản, hằng số), số feature còn lại, số dòng bị loại, số ô NaN, cách impute/scale. Việc loại feature giống nhau ở mọi seed để so sánh tập feature giữa các seed.
+
+**Chia và transform theo seed (`pipeline.split_data`)**: chia train/test, impute + scale fit trên train rồi chỉ transform test (bản này dùng cho bước đánh giá cuối). Trong CV của fitness, để fold validation không ảnh hưởng tham số, impute + scale được fit lại **cho từng fold** (chỉ trên phần train của fold, qua `pipeline.fit_transform_pair`), rồi cache trong `data["fold_data"]` và dùng lại cho mọi lần đánh giá mask (chọn cột theo mask sau khi transform, vì impute/scale làm theo từng cột độc lập). Chi phí là `cv_folds` lần cho mỗi (dataset, seed). Train/test đã xử lý của các seed trong `save_processed_seeds` (mặc định rỗng vì file lớn) được lưu ở `data/processed/<dataset>/seed<k>.npz`.
+
+**Kịch bản bỏ biến hậu kiểm** (`no_post_analysis`): mô phỏng dự đoán trước khi nhấp vào website, chỉ dùng thông tin có ngay từ URL, không dùng biến lấy được sau khi truy cập/phân tích trang (nội dung trang, dịch vụ ngoài như WHOIS, traffic, index). Điền danh sách cột cần bỏ vào `POST_ANALYSIS_DROP` ở đầu `config.py`.
+
+## Thuật toán
+
+- **SA**: một nghiệm, mỗi bước lật `n_flip` bit; nhận nghiệm xấu hơn với xác suất exp(-delta/T); T giảm hình học (`t0`, `cooling`).
+- **GA**: tournament, lai ghép đồng nhất, đột biến lật bit, giữ elite.
+- **PSO**: PSO nhị phân (Kennedy & Eberhart): vận tốc thực, vị trí = 1 với xác suất sigmoid(v).
+- **ACO**: mỗi feature có pheromone cho "chọn" / "bỏ"; kiến xây nghiệm theo xác suất từ pheromone; bay hơi `rho`, kiến tốt nhất vòng đó thêm pheromone, cắt trong `[tau_min, tau_max]` (kiểu MAX-MIN).
+- **RS** (random search, bật trong config): mốc so sánh ngẫu nhiên (baseline của thuật toán tìm kiếm).
+
+Tham số nằm trong `CONFIG["optimizers"]`; dùng giá trị mặc định thông dụng, chưa tinh chỉnh siêu tham số (cũng như các classifier); kết quả là so sánh ở cấu hình mặc định cùng ngân sách, nên ghi rõ trong báo cáo. Cần chỉnh theo ngân sách (đặc biệt `t0` của SA, cỡ chênh lệch fitness giữa các nghiệm lân cận).
+
+## Dừng, ngân sách và hội tụ
+
+- **Ngân sách** `max_evals`: mặc định đếm theo **số lần gọi fitness** (`budget_on = "calls"`, kể cả cache hit), công bằng giữa các thuật toán. `"unique"` chỉ đếm lần huấn luyện thật.
+- **Dừng sớm** `patience`: mặc định **tắt**. Tốc độ hội tụ vẫn được ghi (`evals_to_best`, `time_to_best_s`) và vẽ trong `convergence_<dataset>.png`.
+- **Cache** theo mask, luôn bật cho mọi thuật toán, mỗi lần chạy một cache riêng; mask đã có kết quả thì không tính lại. Không đổi quỹ đạo hay nghiệm, chỉ giảm thời gian. `n_fits` là số lần huấn luyện thật, `cache_hit_rate` = 1 - n_fits/n_evals. GA hưởng lợi nhiều nhất, các thuật toán còn lại (kể cả RS) gần như không trúng cache.
+
+## Kết quả và so sánh
+
+Báo cáo (`report.txt`, in ra màn hình) gồm, cho từng dataset, mean ± std qua các seed:
+
+1. **Chất lượng nghiệm**: `best_fitness`, `search_score` (metric CV lúc tìm kiếm), metric trên test (`final_<model>_<metric>`), `gen_gap` = search_score - test.
+2. **Giảm feature**: `n_selected`, `reduction_pct`.
+3. **Chi phí và hội tụ**: `n_evals`, `n_fits`, `cache_hit_rate`, `evals_to_best`, `time_to_best_s`, `time_s`.
+4. **Tổng quát hóa qua seed**: std của metric test, std số feature, độ ổn định tập feature (Jaccard trung bình các cặp seed; 1 = giống hệt).
+5. **Tổng quát hóa qua dataset** (khi chạy 2 dataset): metric trung bình, metric của dataset tệ nhất, hạng trung bình (hạng 1 = tốt nhất trong từng dataset) cho chất lượng, giảm feature và thời gian.
+
+Báo cáo còn có phần tiền xử lý từng dataset và dòng kiểm tra nhất quán dữ liệu (mọi kết quả cùng dataset và seed dùng cùng dấu vân tay dữ liệu).
+
+File xuất ra: `report.txt`, `preprocess_report.json`, `summary.csv`, `stability.csv`, `cross_dataset.csv`, `runs.csv` (từng lần chạy, kèm `swap_delta_mb`, `ram_avail_mb` nếu có psutil), `selected_features.json`, `feature_frequency_<dataset>.csv`, `convergence_<dataset>.png`, `comparison_<dataset>.png`, `raw_results.pkl`.
+
+Lưu ý: Jaccard giữa các seed đo cả tính ngẫu nhiên của thuật toán lẫn độ nhạy với cách chia dữ liệu. Hạng trung bình qua 2 dataset chỉ có 2 mốc nên mang tính mô tả.
+
+## Mở rộng
+
+- **Thêm thuật toán** (vd GWO, WOA): trong `optimizers.py`, kế thừa `BaseOptimizer`, cài `search(self, evaluate, n_features, rng)`, thêm vào `OPTIMIZERS` và `CONFIG["optimizers"]`.
+- **Thêm classifier**: trong `models.py`, viết hàm `make_xxx(params)`, thêm vào `MODELS` (và `WRAPPER_POOL` nếu cho dùng trong wrapper) và `CONFIG["models"]`. Cố định `random_state` (cần cho cache).
+- **Thêm metric**: thêm hàm `f(y_true, y_pred)` vào `METRICS` trong `metrics.py`, rồi đặt `CONFIG["metric"]`.
+- **Thêm bộ dữ liệu**: thêm mục vào `CONFIG["dataset_specs"]` (`raw_path`, `target_col`, `positive_label`), viết hàm `prepare_<tên>` trong `preprocess.py` và đăng ký vào `PREPROCESSORS`, thêm tên vào `CONFIG["datasets"]` (và `POST_ANALYSIS_DROP` nếu cần).
+- **Xử lý riêng cho dataset**: sửa hàm `prepare_<tên>` (xem phần Tiền xử lý). Việc fit impute/scale, chia train/test, bỏ cột theo kịch bản đã có sẵn ở `pipeline.py`.
