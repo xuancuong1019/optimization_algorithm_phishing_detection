@@ -71,7 +71,7 @@ CONFIG = {
     "drop_constant_features": True,             # bỏ cột hằng số (không dùng nhãn); danh sách bị loại được in và lưu
     "save_processed_seeds": [],                # seed nào được lưu train/test đã xử lý ra data/processed/<dataset>/seed<k>.npz
 
-    # ---------- Search set và fold CV (pipeline.py, trên phần train do preprocess trả về) ----------
+    # ---------- Search set và fold CV (pipeline.py, trên phần train do split_data chia ra) ----------
     "search_ratio": 0.5,                        # wrapper chỉ dùng 50% của phần train để tìm kiếm
     "search_max_samples": 4000,                 # ...và tối đa ngần này mẫu (giữ chi phí fitness chấp nhận được
                                                 #    trên dataset lớn; None = không giới hạn)
@@ -124,7 +124,7 @@ CONFIG = {
 
 # Mỗi kịch bản chỉ liệt kê những gì khác với CONFIG.
 SCENARIOS = {
-    # Chạy thử nhanh để kiểm tra khung hoạt động (vài phút)
+    # Chạy thử nhanh để kiểm tra khung hoạt động
     "quick": {
         "seeds": [0, 1],
         "max_evals": 40,
@@ -139,7 +139,7 @@ SCENARIOS = {
     },
     # So sánh đầy đủ: 10 seed, dùng hết ngân sách, không dừng sớm (dùng đúng CONFIG)
     "compare": {},
-    # Dự đoán TRƯỚC khi nhấp: bỏ các biến phân tích sau khi truy cập (điền POST_ANALYSIS_DROP ở đầu file)
+    # Dự đoán TRƯỚC khi nhấp: bỏ các biến phân tích sau khi truy cập
     "no_post_analysis": {"drop_cols": POST_ANALYSIS_DROP},
     # Wrapper dùng SVM / Random Forest thay cho logreg
     "compare_svm": {"wrapper_model": "svm", "extra_final_models": ["logreg", "rf", "lightgbm"]},

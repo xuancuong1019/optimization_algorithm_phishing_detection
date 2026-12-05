@@ -206,7 +206,7 @@ def prepare_hannousse(df, spec):
 
 # ============================================================================
 # 4. Vrbancic et al. (2020): toàn bộ cột là feature số, nhãn 0/1 ở cột 'phishing'
-#    EDA 02: 88.647 dòng x 111 đặc trưng; -1 = "không có phần URL" (directory/file/params) hoặc "tra cứu thất bại"
+#    EDA 02: 58.645 dòng x 111 đặc trưng; -1 = "không có phần URL" (directory/file/params) hoặc "tra cứu thất bại"
 # ============================================================================
 # ---- Nhị phân ----
 V_BINARY = ["qty_at_domain", "domain_in_ip", "server_client_domain", "url_shortened", "tls_ssl_certificate",

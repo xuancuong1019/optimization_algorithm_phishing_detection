@@ -230,7 +230,7 @@ def split_data(base, cfg, seed):
         CV của fitness: với MỖI fold, impute + scale được fit lại chỉ trên phần train của fold đó
         (fold validation không ảnh hưởng tham số), rồi dữ liệu đã transform được CACHE trong
         data["fold_data"] và dùng lại cho mọi lần đánh giá mask. Chi phí preprocessing là
-        cv_folds lần cho mỗi (dataset, seed), không phải số lần đánh giá fitness lần.
+        cv_folds lần cho mỗi (dataset, seed), không lặp lại ở mỗi lần đánh giá fitness.
     """
     X_all, y_all = base["X"], base["y"]
     tr_idx, te_idx = train_test_split(np.arange(len(y_all)), test_size=cfg["test_ratio"],

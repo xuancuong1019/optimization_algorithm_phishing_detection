@@ -2,11 +2,9 @@
 main.py - Điều phối: chạy toàn bộ thí nghiệm theo một kịch bản, rồi giao kết quả cho evaluate.py.
 
 Chạy từ thư mục gốc của project:
-    python -m src.main --scenario quick
     python -m src.main --scenario compare
-    python -m src.main --scenario compare --wrapper svm
-    python -m src.main --scenario no_post_analysis         # bỏ biến hậu kiểm (điền POST_ANALYSIS_DROP trong config.py)
-    python -m src.main --scenario quick --datasets hannousse
+    python -m src.main --scenario no_post_analysis         # bỏ biến hậu kiểm
+    python -m src.main --scenario compare --w 0.9
 
 Chạy từ notebook (ví dụ để demo):
     from src.main import run_scenario
@@ -30,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from threadpoolctl import threadpool_limits
 
-from src.config import SCENARIOS, get_config
+from src.config import SCENARIOS, get_config, CONFIG
 from src.evaluate import print_preprocess, save_report
 from src.models import WRAPPER_POOL
 from src.pipeline import (check_config, data_info, load_data, run_baseline, run_one,
@@ -82,7 +80,8 @@ def run_scenario(name="quick", overrides=None):
         return results, None
 
     suffix = "_partial" if interrupted else ""
-    out_dir = cfg["results_dir"] / f"{name}_{datetime.now():%Y%m%d_%H%M%S}{suffix}"
+    w_tag = f"_w{cfg['w']}" if cfg["w"] != CONFIG["w"] else ""    # thêm w vào tên thư mục nếu khác mặc định
+    out_dir = cfg["results_dir"] / f"{name}{w_tag}_{datetime.now():%Y%m%d_%H%M%S}{suffix}"
     out_dir.mkdir(parents=True, exist_ok=True)
     # Lưu kết quả thô để có thể chạy lại evaluate (python -m src.evaluate <thư mục>) mà không phải chạy lại thí nghiệm
     with open(out_dir / "raw_results.pkl", "wb") as f:
@@ -97,6 +96,7 @@ if __name__ == "__main__":
     parser.add_argument("--datasets", nargs="+", help="chỉ chạy các dataset này (mặc định: theo config)")
     parser.add_argument("--wrapper", choices=WRAPPER_POOL, help="classifier dùng trong vòng wrapper")
     parser.add_argument("--extra-final", nargs="+", help="classifier thêm ở bước đánh giá cuối, vd lightgbm")
+    parser.add_argument("--w", type=float, help="trọng số w của fitness (mặc định theo config)")
     args = parser.parse_args()
 
     overrides = {}
@@ -106,4 +106,6 @@ if __name__ == "__main__":
         overrides["wrapper_model"] = args.wrapper
     if args.extra_final:
         overrides["extra_final_models"] = args.extra_final
+    if args.w is not None:
+        overrides["w"] = args.w
     run_scenario(args.scenario, overrides)
